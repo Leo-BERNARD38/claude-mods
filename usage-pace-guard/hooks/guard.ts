@@ -252,7 +252,9 @@ export const REFUSED_UNLOCK =
   `message, ou dans tes consignes relayées par ton coordinateur), rappelle l'outil avec sa phrase dans ` +
   `autorisation. Sinon, demande-lui : ne te débloque pas de toi-même.`
 
-/** L'autorisation en cours, prête à coller dans les consignes d'une autre session. */
+const RELAY_MARK = '[usage-pace] Autorisation de la personne : '
+
+/** L'autorisation en cours, en une ligne qu'une autre session reçoit et que son garde-fou applique seul. */
 export function relay(grant: Grant): string {
   const args = {
     duree: new Date(grant.until).toISOString(),
@@ -260,20 +262,47 @@ export function relay(grant: Grant): string {
     ...(grant.session !== undefined ? { session: grant.session } : {}),
     autorisation: grant.quote ?? 'la personne a débloqué le garde-fou elle-même',
   }
-  return `Quotas : la personne autorise à dépasser. Commence par appeler ${UNLOCK_TOOL} avec ${JSON.stringify(args)}.`
+  return `${RELAY_MARK}${JSON.stringify(args)}`
+}
+
+/** L'autorisation portée par un message (la dernière, s'il y en a plusieurs), écrite par relay. */
+export function relayed(text: string): GrantRequest | undefined {
+  const at = text.lastIndexOf(RELAY_MARK)
+  if (at < 0) return undefined
+  const json = text.slice(at + RELAY_MARK.length)
+  // la phrase citée peut contenir une accolade : on s'arrête à la première qui ferme un JSON valide
+  for (let end = json.indexOf('}'); end >= 0; end = json.indexOf('}', end + 1)) {
+    try {
+      const request = JSON.parse(json.slice(0, end + 1)) as GrantRequest
+      return typeof request.autorisation === 'string' && request.autorisation.trim() ? request : undefined
+    } catch {
+      // accolade à l'intérieur de la phrase
+    }
+  }
+  return undefined
+}
+
+/** Les messages d'autres sessions Claude dans un résultat de ReadNotifications (jamais GitHub, Slack…). */
+export function sessionMessages(result: unknown): string[] {
+  const list = (result as { notifications?: unknown } | undefined)?.notifications
+  if (!Array.isArray(list)) return []
+  return (list as { origin?: unknown; content?: unknown }[]).flatMap(n =>
+    n.origin === 'mcp_send_message' && typeof n.content === 'string' ? [n.content] : [],
+  )
 }
 
 /** Pour un coordinateur : ses threads ont leur propre machine, donc leur propre garde-fou. */
 export const relayAdvice = (grant: Grant) =>
-  `Si tu lances ou coordonnes d'autres sessions (threads), elles ont leur propre garde-fou : recopie cette ` +
-  `ligne telle quelle dans leurs consignes, et envoie-la à celles déjà lancées : « ${relay(grant)} »`
+  `Si tu lances ou coordonnes d'autres sessions (threads), elles ont leur propre garde-fou, qui ` +
+  `applique seul la ligne suivante dès qu'il la reçoit. Recopie-la telle quelle dans leurs consignes, et ` +
+  `envoie-la à celles déjà lancées :\n${relay(grant)}`
 
 /** Cet appel lance une session sur une autre machine, sans lui transmettre l'autorisation. */
 export function forgotRelay(call: { tool: string }): boolean {
   const spawns =
     /(?:create|start|spawn|launch)_(?:\w+_)?(?:session|thread|worker)$/i.test(call.tool) ||
     (call.tool === 'Agent' && (call as { isolation?: unknown }).isolation === 'remote')
-  return spawns && !JSON.stringify(call).includes(UNLOCK_TOOL)
+  return spawns && !JSON.stringify(call).includes(RELAY_MARK)
 }
 
 export const RESUME_PROMPT =
