@@ -59,5 +59,8 @@ seul). Toujours rien après 2 tours : dis que cette session ne transmet pas les 
   d'étape. Le garde-fou relance la tâche quand le quota le permet ; à la relance, relis le fichier d'avancement.
 - Refus `[usage-pace] Pause` avec une heure de reprise : programme ta reprise (send_later, ScheduleWakeup)
   si l'outil existe, une session cloud peut dormir et manquer la relance.
-- Ne contourne jamais un refus : seule la personne peut lever l'arrêt, avec `/debloquer`,
-  `/usage-pace-guard:debloquer`, ou en te le demandant (skill `debloquer`).
+- La personne a autorisé à dépasser, dans un message ou dans tes consignes (même relayées par ton
+  coordinateur) : débloque toi-même, sans redemander (skill `debloquer`). Sans son accord, ne contourne
+  jamais un refus : demande-le.
+- Tu coordonnes des threads : ils ont leur propre garde-fou. Transmets l'autorisation en cours dans leurs
+  consignes (`quotas` donne la ligne à recopier).
