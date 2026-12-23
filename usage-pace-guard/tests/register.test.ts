@@ -2,7 +2,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { DAY, HOUR, MIN } from '../hooks/guard'
+import { DAY, HOUR, MIN, UNLOCK_TOOL } from '../hooks/guard'
 
 const NOW = Date.parse('2026-11-01T13:00:00Z')
 const at = (ms: number) => new Date(NOW + ms).toISOString()
@@ -93,14 +93,13 @@ test('/debloquer : lève l’arrêt tout de suite, relance la tâche en pause ; 
   await $.turn.complete(turn('t1'))
 
   const r = await $.command.run(debloquer(''))
-  expect(r.text).toContain('Garde-fou suspendu jusqu')
-  expect(r.text).toContain('reset Session')
+  expect(r.text).toContain('Dépassement autorisé jusqu')
   expect(JSON.parse(files[SUSPENSION]!).until).toBe(NOW + HOUR)
   await clock.advance(1100)
   expect(submitted.at(-1)).toContain('Reprends la tâche en cours')
   expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)).deny).toBeUndefined()
   const quotas = await $.tool.call({ tool: 'mcp__usage-pace-guard__quotas' } as never)
-  expect(String(quotas.result)).toContain('Garde-fou suspendu jusqu')
+  expect(String(quotas.result)).toContain('Dépassement autorisé jusqu')
 
   expect((await $.command.run(debloquer('off'))).text).toBe('Garde-fou réactivé.')
   expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)).deny).toBeDefined()
@@ -162,7 +161,7 @@ test('cloud (USAGE_PACE_AGENT=1) : la personne demande, l’agent débloque avec
   await $.turn.complete(turn('t1'))
   await $.prompt.submit(prompt('sdk'))
   const r = await $.tool.call({ tool: 'mcp__usage-pace-guard__debloquer', duree: '2h' } as never)
-  expect(String(r.result)).toContain('Garde-fou suspendu jusqu')
+  expect(String(r.result)).toContain('Dépassement autorisé jusqu')
   expect(JSON.parse(files[SUSPENSION]!).until).toBe(NOW + 2 * HOUR)
   // la personne est là : pas de relance automatique, l'agent continue dans ce tour
   expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)).deny).toBeUndefined()
@@ -172,7 +171,11 @@ test('skill debloquer sans outil : la demande écrite dans le fichier est conver
   const { clock, files } = engine(on, { USAGE_PACE_AGENT: '1' })
   await $.session.start({ cwd: '/projet', surface: null, isInteractive: false } as never)
   await $.prompt.submit(prompt('bridge'))
-  const w = await $.tool.call({ tool: 'Write', file_path: SUSPENSION, content: '{"demande":"reset"}' } as never)
+  const w = await $.tool.call({
+    tool: 'Write',
+    file_path: SUSPENSION,
+    content: '{"demande":"reset"}',
+  } as never)
   expect(w.deny).toBeUndefined()
   files[SUSPENSION] = '{"demande":"reset"}'
   await clock.advance(6000)
@@ -181,15 +184,67 @@ test('skill debloquer sans outil : la demande écrite dans le fichier est conver
   expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)).deny).toBeUndefined()
 })
 
-test('un agent autonome (tâche planifiée, sous-agent) ne peut pas se débloquer lui-même', async ($, on) => {
+test('sans accord cité, un agent (tâche planifiée, sous-agent) ne se débloque pas', async ($, on) => {
   engine(on)
   await $.session.start({ cwd: '/projet', surface: null, isInteractive: false } as never)
   await $.prompt.submit(prompt('scheduled-trigger'))
-  const tool = await $.tool.call({ tool: 'mcp__usage-pace-guard__debloquer' } as never)
+  const tool = await $.tool.call({ tool: UNLOCK_TOOL, autorisation: ' ' } as never)
   expect(String(tool.deny)).toContain('Déblocage refusé')
-  const write = await $.tool.call({ tool: 'Write', file_path: SUSPENSION, content: '{}' } as never)
-  expect(String(write.deny)).toContain('Déblocage refusé')
+  for (const content of ['{}', '{"demande":"reset","autorisation":""}']) {
+    const write = await $.tool.call({ tool: 'Write', file_path: SUSPENSION, content } as never)
+    expect(String(write.deny)).toContain('Déblocage refusé')
+  }
   await $.prompt.submit(prompt('composer'))
-  const sub = await $.tool.call({ tool: 'mcp__usage-pace-guard__debloquer', agentId: 'a1' } as never)
+  const sub = await $.tool.call({ tool: UNLOCK_TOOL, agentId: 'a1' } as never)
   expect(String(sub.deny)).toContain('Déblocage refusé')
+})
+
+test('mode projet : l’accord passe du coordinateur au thread, sans que la personne y aille', async ($, on) => {
+  const { files } = engine(on, { USAGE_PACE_AGENT: '1' })
+  await $.session.start({ cwd: '/projet', surface: null, isInteractive: false } as never)
+  // le coordinateur reçoit la consigne, relayée par l'app
+  await $.prompt.submit(prompt('projects-relay'))
+  const granted = await $.tool.call({
+    tool: UNLOCK_TOOL,
+    duree: '1j',
+    semaine: 90,
+    autorisation: 'tu peux aller à 90 % aujourd’hui',
+  } as never)
+  const line = String(granted.result).match(/avec (\{.*\})\./)![1]!
+  // il lance un thread en oubliant la ligne : on la lui redonne
+  const spawn = { tool: 'mcp__claude-code-remote__create_session', prompt: 'fais ça' }
+  expect(String((await $.tool.call(spawn as never)).context?.at(-1))).toContain(line)
+
+  // le thread, sur sa machine : bloqué, puis débloqué avec la ligne reçue
+  await $.command.run(debloquer('off'))
+  await $.prompt.submit(prompt('coordinator'))
+  const bash = { tool: 'Bash', command: 'ls' } as never
+  expect(String((await $.tool.call(bash)).deny)).toContain(UNLOCK_TOOL)
+  await $.tool.call({ tool: UNLOCK_TOOL, ...(JSON.parse(line) as object) } as never)
+  expect((await $.tool.call(bash)).deny).toBeUndefined()
+  expect(JSON.parse(files[SUSPENSION]!)).toEqual({
+    until: NOW + DAY,
+    week: 90,
+    quote: 'tu peux aller à 90 % aujourd’hui',
+    setAt: NOW,
+  })
+})
+
+test('un thread en pause que le coordinateur débloque continue dans son tour, sans relance en double', async ($, on) => {
+  const { clock, submitted } = engine(on, { USAGE_PACE_AGENT: '1' })
+  await $.session.start({ cwd: '/projet', surface: null, isInteractive: false } as never)
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
+  await $.turn.complete(turn('t1'))
+  await $.prompt.submit(prompt('peer'))
+  const before = submitted.length
+  await $.tool.call({ tool: UNLOCK_TOOL, autorisation: 'vas-y' } as never)
+  await clock.advance(3 * HOUR)
+  expect(submitted.length).toBe(before)
+})
+
+test('/debloquer 1j 30% alors que la Semaine est à 40 % : le plafond tient, et c’est dit', async ($, on) => {
+  engine(on, { USAGE_PACE_AGENT: '1' })
+  await $.session.start({ cwd: '/projet', surface: null, isInteractive: false } as never)
+  expect((await $.command.run(debloquer('1j 30%'))).text).toContain('déjà à 40 %')
+  expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)).deny).toBeDefined()
 })

@@ -7,11 +7,14 @@ import {
   MIN,
   config,
   denial,
+  forgotRelay,
+  grantFrom,
+  parseArgs,
   parseDuration,
+  relay,
   report,
   reminder,
   status,
-  unlockUntil,
 } from '../hooks/guard'
 
 const NOW = Date.parse('2026-11-01T13:00:00Z')
@@ -72,28 +75,71 @@ test('ta session n’est jamais bloquée : rappel seulement', async () => {
   expect(reminder(s, 'you')).toContain("rien n'est bloqué")
 })
 
-test('suspendu par /debloquer : rien ne bloque jusqu’à l’échéance', async () => {
-  const s = status(limits(95, 10), cfg, NOW, 'agent', NOW + HOUR)
-  expect(s.level).toBe('ok')
-  expect(report(limits(95, 10), cfg, NOW, 'agent', { suspended: NOW + HOUR })).toContain(
-    'Garde-fou suspendu jusqu',
-  )
-  // une suspension échue ne compte plus
-  expect(status(limits(95, 10), cfg, NOW, 'agent', NOW - MIN).level).toBe('stop')
+test('dépassement autorisé sans plafond : rien ne bloque jusqu’à l’échéance', async () => {
+  const grant = { until: NOW + HOUR }
+  expect(status(limits(95, 100), cfg, NOW, 'agent', grant).level).toBe('ok')
+  const text = report(limits(95, 10), cfg, NOW, 'agent', { grant })
+  expect(text).toContain('Session : 95 % utilisé, arrêt levé')
+  expect(text).toContain('Dépassement autorisé jusqu')
+  // une autorisation échue ne compte plus
+  expect(status(limits(95, 10), cfg, NOW, 'agent', { until: NOW - MIN }).level).toBe('stop')
 })
 
-test('/debloquer : jusqu’au reset de la fenêtre qui bloque, une durée, ou off', async () => {
-  expect(unlockUntil('', limits(85, 10), cfg, NOW)).toEqual({
-    until: NOW + 2 * HOUR,
-    why: "jusqu'au reset Session",
+test('dépassement avec plafond Semaine 90 % : la Session est levée, l’arrêt tombe à 90 %', async () => {
+  const grant = { until: NOW + DAY, week: 90 }
+  expect(status(limits(95, 80), cfg, NOW, 'agent', grant).level).toBe('ok')
+  expect(status(limits(95, 86), cfg, NOW, 'agent', grant).level).toBe('warn')
+  const s = status(limits(95, 91, 3 * DAY), cfg, NOW, 'agent', grant)
+  expect(s.level).toBe('stop')
+  expect(denial('Bash', s, cfg, NOW)).toContain('permis maintenant 90 % (plafond fixé par la personne)')
+  // pas de relance avant la fin de l'autorisation, ni après le reset
+  expect(s.resumeAt! >= grant.until && s.resumeAt! <= NOW + 3 * DAY + 2 * MIN).toBe(true)
+})
+
+test('un plafond plus bas que le rythme freine aussi', async () => {
+  const s = status(limits(10, 50, 2 * DAY), cfg, NOW, 'agent', { until: NOW + DAY, week: 50 })
+  expect(s.level).toBe('stop')
+  expect(s.resumeAt).toBe(NOW + DAY)
+})
+
+test('autorisation : jusqu’au reset de la fenêtre qui bloque ou qui est plafonnée, une durée, ou off', async () => {
+  const from = (request: object, session = 10, week = 60) =>
+    grantFrom(request, limits(session, week, 6 * DAY), cfg, NOW)
+  expect(from({}, 85, 10)).toEqual({ grant: { until: NOW + 2 * HOUR } })
+  expect(from({})).toEqual({ grant: { until: NOW + 6 * DAY } })
+  expect(from({ semaine: 90 }, 85, 10)).toEqual({ grant: { until: NOW + 6 * DAY, week: 90 } })
+  expect(from({ duree: '1j', semaine: '90 %', autorisation: ' vas-y\n à fond ' })).toEqual({
+    grant: { until: NOW + DAY, week: 90, quote: 'vas-y à fond' },
   })
-  expect(unlockUntil('', limits(10, 60, 6 * DAY), cfg, NOW)).toEqual({
-    until: NOW + 6 * DAY,
-    why: "jusqu'au reset Semaine",
-  })
-  expect(unlockUntil('2h', [], cfg, NOW)).toEqual({ until: NOW + 2 * HOUR, why: 'pour 2h00' })
-  expect(unlockUntil('off', [], cfg, NOW)).toEqual({ off: true })
-  expect('error' in unlockUntil('demain', [], cfg, NOW)).toBe(true)
+  expect(grantFrom({}, [], cfg, NOW)).toEqual({ grant: { until: NOW + 5 * HOUR } })
+  // 14:00 à Paris : minuit est dans 10 h
+  for (const duree of ["aujourd'hui", 'Aujourd’hui'])
+    expect(from({ duree })).toEqual({ grant: { until: NOW + 10 * HOUR } })
+  expect(from({ duree: 'off' })).toEqual({ off: true })
+  for (const bad of [{ duree: 'demain' }, { semaine: 150 }, { semaine: 'beaucoup' }, { duree: at(-HOUR) }])
+    expect('error' in from(bad)).toBe(true)
+})
+
+test('/debloquer 1j 90% : durée et plafonds', async () => {
+  expect(parseArgs('')).toEqual({ duree: '' })
+  expect(parseArgs('2h')).toEqual({ duree: '2h' })
+  expect(parseArgs('1j 90%')).toEqual({ duree: '1j', semaine: 90 })
+  expect(parseArgs('semaine 90 % session 95% 1h30')).toEqual({ duree: '1h30', semaine: 90, session: 95 })
+  expect(parseArgs('off')).toEqual({ duree: 'off' })
+})
+
+test('la ligne à transmettre redonne exactement la même autorisation, heure de fin comprise', async () => {
+  const grant = { until: NOW + DAY, week: 90, quote: 'vas-y "à fond"' }
+  const args = JSON.parse(relay(grant).match(/\{.*\}/)![0]) as object
+  expect(grantFrom(args, [], cfg, NOW + 3 * HOUR)).toEqual({ grant })
+})
+
+test('lancer une session sans transmettre l’autorisation est repéré', async () => {
+  const create = { tool: 'mcp__claude-code-remote__create_session', prompt: 'fais ça' }
+  expect(forgotRelay(create)).toBe(true)
+  expect(forgotRelay({ ...create, prompt: relay({ until: NOW }) } as never)).toBe(false)
+  expect(forgotRelay({ tool: 'Bash' })).toBe(false)
+  expect(forgotRelay({ tool: 'Agent' })).toBe(false)
 })
 
 test('durées lisibles', async () => {

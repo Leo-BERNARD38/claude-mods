@@ -32,7 +32,7 @@ Forcer le mode : variable d'environnement `USAGE_PACE_AGENT=1` (toujours agent, 
 l'environnement cloud de tes agents ou un script `claude -p`) ou `USAGE_PACE_AGENT=0` (jamais bloqué).
 Une session cloud lancée depuis le web ou par l'API arrive comme « SDK », donc comme toi : pose
 `USAGE_PACE_AGENT=1` dans l'environnement de tes agents. Dans un tel environnement, ta propre conversation
-est traitée comme un agent : pour continuer, débloque (voir plus bas).
+est traitée comme un agent : pour continuer, dis à Claude qu'il peut dépasser (voir plus bas).
 
 ## Ce qui se passe
 
@@ -45,29 +45,41 @@ est traitée comme un agent : pour continuer, débloque (voir plus bas).
 | quota de nouveau permis | la tâche est relancée par un prompt automatique (« relis ton fichier d'avancement »). |
 | tu écris toi-même | la relance prévue est annulée : tu as repris la main. |
 
-## Débloquer : toi, ou un agent à qui tu le demandes
+## Autoriser un dépassement
+
+Dis-le à Claude, dans tes mots : « tu peux dépasser aujourd'hui », « va jusqu'à 90 % ». Il règle le garde-fou
+lui-même. Sans ton accord, le garde-fou reste en place.
 
 | Où | Comment |
 | --- | --- |
-| partout (local, cloud, app, téléphone) | `/usage-pace-guard:debloquer` (skill), ou écris à l'agent « débloque le garde-fou » |
+| partout (local, cloud, app, téléphone, projet) | écris-le à Claude, ou `/usage-pace-guard:debloquer` (skill) |
 | Claude Code en local | aussi `/debloquer`, la commande rapide (sans passer par le modèle) |
 
-- sans argument : lève l'arrêt tout de suite, relance la tâche en pause, et suspend le garde-fou jusqu'au
-  reset de la fenêtre qui bloquait ;
-- `2h` (ou `30min`, `1h30`, `1j`) : pour cette durée ;
+- sans argument : jusqu'au reset de la fenêtre qui bloquait, sans plafond ;
+- `2h` (ou `30min`, `1h30`, `1j`) : pour cette durée ; `aujourd'hui` : jusqu'à minuit ;
+- `90%` : plafond Semaine à 90 %. `1j 90%` combine les deux ; `session 95%` plafonne la Session 5 h ;
 - `off` : réactive le garde-fou tout de suite.
 
-Seule une demande de ta part compte : le déblocage est refusé dans un tour lancé par une tâche planifiée,
-une autre session ou un sous-agent. Un agent ne peut donc pas se débloquer tout seul.
+Pendant une autorisation, les % que tu as donnés sont les seuls plafonds : « jusqu'à 90 % » lève aussi l'arrêt
+de la Session à 80 %. Pour changer de plafond, redis-le.
 
-La suspension est notée dans `~/.usage-pace/garde-fou.json` : tous les agents de la machine la voient,
-sous-agents compris, et un agent en pause reprend dans les 30 s. L'outil `quotas` affiche
-« Garde-fou suspendu jusqu'à … ». (Une session cloud a son propre disque : débloque dans celle-ci.)
+**En mode projet**, tu le dis une fois, au coordinateur. Chaque thread a sa propre machine, donc son propre
+garde-fou : le coordinateur reçoit une ligne toute prête à recopier dans les consignes de ses threads (avec
+l'heure de fin exacte), et un rappel s'il en lance un sans elle. Le thread s'autorise alors tout seul. S'il
+n'a rien reçu, il peut encore demander à son coordinateur pendant la pause.
+
+**Ce qui protège encore** : hors de tes propres messages, un agent doit citer ta phrase pour débloquer, et
+l'outil `quotas` l'affiche. C'est une consigne, pas une serrure : le garde-fou ne vérifie pas que la phrase
+est bien de toi.
+
+L'autorisation est notée dans `~/.usage-pace/garde-fou.json` : tous les agents de la machine la voient,
+sous-agents compris, et un agent en pause reprend dans les 30 s.
 
 ## Pendant une pause
 
-Restent permis : `Write`/`Edit`/`Read`/`Grep`/`Glob`, les tâches, `Skill` et `ToolSearch`, et les outils de
-reprise (`send_later`, `ScheduleWakeup`, tâches programmées). Le refus dit à l'agent de programmer sa reprise :
+Restent permis : `Write`/`Edit`/`Read`/`Grep`/`Glob`, les tâches, `Skill` et `ToolSearch`, les outils de
+reprise (`send_later`, `ScheduleWakeup`, tâches programmées) et de quoi demander ton accord (question, message
+à une autre session). Le refus dit à l'agent de programmer sa reprise :
 une session cloud peut dormir et manquer la relance automatique.
 
 ## Réglages
@@ -99,10 +111,10 @@ Les quotas arrivent avec les réponses du modèle : dans une session neuve, l'ou
 
 | Fichier | Rôle |
 | --- | --- |
-| `hooks/guard.ts` | les calculs : seuils, rappel, refus, conseil, déblocage |
+| `hooks/guard.ts` | les calculs : seuils, rappel, refus, conseil, autorisation et sa transmission |
 | `hooks/register.ts` | le câblage : mesures, outils `quotas` et `debloquer`, `/debloquer`, mode agent / toi, pause, reprise |
 | `skills/quotas/SKILL.md` | charge le garde-fou là où les hooks ne tournent pas (mode projet, Cowork) |
-| `skills/debloquer/SKILL.md` | `/usage-pace-guard:debloquer` : débloquer partout, y compris dans le cloud |
+| `skills/debloquer/SKILL.md` | `/usage-pace-guard:debloquer` : autoriser un dépassement partout, y compris dans le cloud et les projets |
 | `types/index.d.ts` | l'état du mod |
 
 ## Vérifier
