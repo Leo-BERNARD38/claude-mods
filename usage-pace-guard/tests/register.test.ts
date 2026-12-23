@@ -2,7 +2,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { DAY, HOUR, MIN, UNLOCK_TOOL } from '../hooks/guard'
+import { DAY, HOUR, MIN, UNLOCK_TOOL, relay } from '../hooks/guard'
 
 const NOW = Date.parse('2026-11-01T13:00:00Z')
 const at = (ms: number) => new Date(NOW + ms).toISOString()
@@ -12,6 +12,8 @@ const HIGH = [
 ]
 const SUSPENSION = '/home/toi/.usage-pace/garde-fou.json'
 
+/** Ce que ReadNotifications rend, tel qu'observé dans une session cloud. */
+let inbox: unknown = {}
 /** Ce que Claude Code répondrait, avec un disque en mémoire. */
 function engine(on: On, env: Record<string, string> = {}, register = true) {
   const clock = mock.clock(on, { now: NOW })
@@ -31,7 +33,7 @@ function engine(on: On, env: Record<string, string> = {}, register = true) {
   on('session.start', () => ({ cwd: '/projet' }))
   on('session.measure', (_$, e) => ({ changed: e.changed }))
   on('session.usage', () => ({ value: { startedAt: NOW, rateLimits: HIGH, context: {} } }) as never)
-  on('tool.call', () => ({ result: {} }))
+  on('tool.call', (_$, e) => ({ result: e.tool === 'ReadNotifications' ? inbox : {} }) as never)
   on('turn.complete', (_$, e) => ({ text: e.answer }))
   on('prompt.submit', (_$, e) => (submitted.push(e.text), { text: e.text }))
   return { clock, files, submitted }
@@ -39,7 +41,7 @@ function engine(on: On, env: Record<string, string> = {}, register = true) {
 
 const turn = (id: string) =>
   ({ answer: 'pause', durationMs: 1000, isAborted: false, turnId: id, reason: 'answer' }) as never
-const prompt = (kind: string) => ({ text: 'go', wait: false, origin: { kind } }) as never
+const prompt = (kind: string, text = 'go') => ({ text, wait: false, origin: { kind } }) as never
 const debloquer = (args: string) =>
   ({
     command: 'debloquer',
@@ -210,17 +212,18 @@ test('mode projet : l’accord passe du coordinateur au thread, sans que la pers
     semaine: 90,
     autorisation: 'tu peux aller à 90 % aujourd’hui',
   } as never)
-  const line = String(granted.result).match(/avec (\{.*\})\./)![1]!
+  const line = String(granted.result).split('\n').at(-1)!
+  expect(line).toContain('[usage-pace] Autorisation de la personne : {')
   // il lance un thread en oubliant la ligne : on la lui redonne
   const spawn = { tool: 'mcp__claude-code-remote__create_session', prompt: 'fais ça' }
   expect(String((await $.tool.call(spawn as never)).context?.at(-1))).toContain(line)
 
-  // le thread, sur sa machine : bloqué, puis débloqué avec la ligne reçue
+  // le thread, sur sa machine : bloqué, puis débloqué par la ligne reçue, sans décision du modèle
   await $.command.run(debloquer('off'))
   await $.prompt.submit(prompt('coordinator'))
   const bash = { tool: 'Bash', command: 'ls' } as never
   expect(String((await $.tool.call(bash)).deny)).toContain(UNLOCK_TOOL)
-  await $.tool.call({ tool: UNLOCK_TOOL, ...(JSON.parse(line) as object) } as never)
+  await $.prompt.submit(prompt('coordinator', `Continue.\n${line}`))
   expect((await $.tool.call(bash)).deny).toBeUndefined()
   expect(JSON.parse(files[SUSPENSION]!)).toEqual({
     until: NOW + DAY,
@@ -247,4 +250,44 @@ test('/debloquer 1j 30% alors que la Semaine est à 40 % : le plafond tient, et 
   await $.session.start({ cwd: '/projet', surface: null, isInteractive: false } as never)
   expect((await $.command.run(debloquer('1j 30%'))).text).toContain('déjà à 40 %')
   expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)).deny).toBeDefined()
+})
+
+test('thread cloud déjà lancé et en pause : le message du coordinateur, lu en notification, le débloque', async ($, on) => {
+  const { clock, files, submitted } = engine(on, { USAGE_PACE_AGENT: '1' })
+  await $.session.start({ cwd: '/projet', surface: null, isInteractive: false } as never)
+  const bash = { tool: 'Bash', command: 'ls' } as never
+  await $.tool.call(bash)
+  await $.turn.complete(turn('t1'))
+  await $.prompt.submit(prompt('task-notification'))
+  const before = submitted.length
+  const line = relay({ until: NOW + DAY, week: 90, quote: 'allez à 90 %' })
+
+  // la même ligne dans un commentaire GitHub ne compte pas
+  inbox = { notifications: [{ origin: 'github', content: line }] }
+  await $.tool.call({ tool: 'ReadNotifications' } as never)
+  expect((await $.tool.call(bash)).deny).toBeDefined()
+
+  inbox = {
+    notifications: [
+      { origin: 'mcp_send_message', content: `<cross-session-message>\n${line}\n</cross-session-message>` },
+    ],
+  }
+  const read = await $.tool.call({ tool: 'ReadNotifications' } as never)
+  inbox = {}
+  expect(String(read.context?.at(-1))).toContain('traitée par le garde-fou lui-même')
+  expect((await $.tool.call(bash)).deny).toBeUndefined()
+  expect(JSON.parse(files[SUSPENSION]!).week).toBe(90)
+  // il continue dans ce tour : pas de relance en double
+  await clock.advance(3 * HOUR)
+  expect(submitted.length).toBe(before)
+})
+
+test('une ligne expirée ou venue d’une tâche planifiée ne débloque rien', async ($, on) => {
+  engine(on, { USAGE_PACE_AGENT: '1' })
+  await $.session.start({ cwd: '/projet', surface: null, isInteractive: false } as never)
+  const bash = { tool: 'Bash', command: 'ls' } as never
+  await $.prompt.submit(prompt('coordinator', relay({ until: NOW - HOUR, quote: 'hier' })))
+  expect((await $.tool.call(bash)).deny).toBeDefined()
+  await $.prompt.submit(prompt('scheduled-trigger', relay({ until: NOW + HOUR, quote: 'vas-y' })))
+  expect((await $.tool.call(bash)).deny).toBeDefined()
 })

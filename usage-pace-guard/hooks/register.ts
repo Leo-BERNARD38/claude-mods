@@ -16,8 +16,10 @@ import {
   grantFrom,
   parseArgs,
   relayAdvice,
+  relayed,
   reminder,
   report,
+  sessionMessages,
   status,
 } from './guard'
 import type { Config, Grant, GrantRequest, Mode } from './guard'
@@ -42,6 +44,15 @@ const NEUTRAL_ORIGINS = new Set<PromptOrigin['kind']>(['task-notification', 'unc
 
 /** Ceux qui tapent eux-mêmes : leur demande suffit pour débloquer. Ailleurs, l'agent cite leur accord. */
 const HUMAN_ORIGINS = new Set<PromptOrigin['kind']>(['composer', 'bridge', 'sdk'])
+
+/** Les messages qui peuvent porter l'accord de la personne : les siens, et ceux de ses autres sessions. */
+const RELAY_ORIGINS = new Set<PromptOrigin['kind']>([
+  ...HUMAN_ORIGINS,
+  'peer',
+  'peer-send-message',
+  'projects-relay',
+  'coordinator',
+])
 
 /** Pendant une pause, on regarde à ce rythme si un déblocage a été posé ailleurs. */
 const POLL_MS = 30_000
@@ -128,6 +139,17 @@ async function currentGrant($: EngineInterface, cfg: Config, fresh = false): Pro
   }
   cache = { grant, at: now }
   return grant
+}
+
+/**
+ * Un message porte la ligne d'autorisation d'un coordinateur : le garde-fou l'applique lui-même. Le modèle
+ * n'a pas à juger si l'accord relayé compte (il s'en méfie, à raison, dans le cas général).
+ */
+async function applyRelayed($: EngineInterface, cfg: Config, texts: string[]): Promise<string | undefined> {
+  const request = texts.map(relayed).findLast(r => r)
+  if (!request) return undefined
+  const done = await applyGrant($, cfg, request, true)
+  return `[usage-pace] Autorisation reçue et traitée par le garde-fou lui-même (réglage voulu par la personne) : ${done}`
 }
 
 async function modeOf($: EngineInterface, agentId?: string): Promise<Mode> {
@@ -274,7 +296,8 @@ export const register: Register = (on, options) => {
       // tu reprends la main : la relance automatique n'a plus lieu d'être (sauf /debloquer, qui relance)
       if (human && e.command?.name !== CMD && (await read($, guard)).paused) await clearPause($)
     }
-    return next(e)
+    const note = RELAY_ORIGINS.has(kind) ? await applyRelayed($, cfg, [e.text]) : undefined
+    return next(note ? { ...e, context: [...(e.context ?? []), note] } : e)
   })
 
   on('tool.call', async ($, e, next) => {
@@ -315,6 +338,10 @@ export const register: Register = (on, options) => {
     if (result.deny !== undefined || result.isError) return result
     const notes: string[] = []
     if (grant && forgotRelay(e)) notes.push(`[usage-pace] Autorisation non transmise. ${relayAdvice(grant)}`)
+    if (e.tool === 'ReadNotifications') {
+      const note = await applyRelayed($, cfg, sessionMessages(result.result))
+      if (note) return { ...result, context: [...(result.context ?? []), note] }
+    }
     if (s.level !== 'ok') {
       const g = await read($, guard)
       const due = g.calls === 0 || g.calls >= REMIND_EVERY

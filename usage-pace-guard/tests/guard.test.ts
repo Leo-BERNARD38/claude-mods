@@ -12,8 +12,10 @@ import {
   parseArgs,
   parseDuration,
   relay,
+  relayed,
   report,
   reminder,
+  sessionMessages,
   status,
 } from '../hooks/guard'
 
@@ -129,9 +131,14 @@ test('/debloquer 1j 90% : durée et plafonds', async () => {
 })
 
 test('la ligne à transmettre redonne exactement la même autorisation, heure de fin comprise', async () => {
-  const grant = { until: NOW + DAY, week: 90, quote: 'vas-y "à fond"' }
-  const args = JSON.parse(relay(grant).match(/\{.*\}/)![0]) as object
-  expect(grantFrom(args, [], cfg, NOW + 3 * HOUR)).toEqual({ grant })
+  const grant = { until: NOW + DAY, week: 90, quote: 'vas-y "à fond" {vraiment}' }
+  const request = relayed(`Bonjour.\n${relay(grant)}\nPuis fais {ça}.`)!
+  expect(grantFrom(request, [], cfg, NOW + 3 * HOUR)).toEqual({ grant })
+  // la dernière ligne l'emporte ; sans accord cité ou illisible, rien
+  expect(relayed(`${relay({ until: NOW })} ${relay({ until: NOW, week: 80 })}`)?.semaine).toBe(80)
+  expect(relayed('tu peux dépasser')).toBeUndefined()
+  expect(relayed('[usage-pace] Autorisation de la personne : {"duree":"1j"}')).toBeUndefined()
+  expect(relayed('[usage-pace] Autorisation de la personne : {oups')).toBeUndefined()
 })
 
 test('lancer une session sans transmettre l’autorisation est repéré', async () => {
@@ -140,6 +147,14 @@ test('lancer une session sans transmettre l’autorisation est repéré', async 
   expect(forgotRelay({ ...create, prompt: relay({ until: NOW }) } as never)).toBe(false)
   expect(forgotRelay({ tool: 'Bash' })).toBe(false)
   expect(forgotRelay({ tool: 'Agent' })).toBe(false)
+})
+
+test('notifications : seuls les messages d’autres sessions Claude peuvent porter l’accord', async () => {
+  const from = (origin: string) => ({ notifications: [{ origin, content: 'x' }] })
+  expect(sessionMessages(from('mcp_send_message'))).toEqual(['x'])
+  expect(sessionMessages(from('github'))).toEqual([])
+  expect(sessionMessages('texte')).toEqual([])
+  expect(sessionMessages(undefined)).toEqual([])
 })
 
 test('durées lisibles', async () => {

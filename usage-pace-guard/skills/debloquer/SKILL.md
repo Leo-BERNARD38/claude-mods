@@ -23,7 +23,8 @@ par ton coordinateur compte autant que s'il t'était adressé.
    ```
    `demande` : `"reset"` sans durée, sinon la durée (`"2h"`, `"off"`…). `semaine` seulement si elle donne un %.
    Le garde-fou la convertit dans les 5 secondes, et relance la tâche en pause dans les 30 secondes.
-3. Tu coordonnes d'autres sessions (threads) ? Chacune a son propre garde-fou. Recopie la ligne « Quotas : la
-   personne autorise… » rendue par l'outil (`quotas` la redonne) dans les consignes de chaque thread que tu
-   lances, et envoie-la à ceux déjà lancés.
+3. Tu coordonnes d'autres sessions (threads) ? Chacune a son propre garde-fou. L'outil rend une ligne
+   « [usage-pace] Autorisation de la personne : {…} » (`quotas` la redonne). Mets-la telle quelle dans les
+   consignes de chaque thread que tu lances, et envoie-la à ceux déjà lancés, bloqués ou non : leur garde-fou
+   l'applique seul, ils n'ont rien à décider.
 4. Dis à la personne, en une phrase, ce qui est autorisé et jusqu'à quand, puis reprends le travail.

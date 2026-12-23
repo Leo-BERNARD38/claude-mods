@@ -1,6 +1,6 @@
 {
   "name": "usage-pace-guard",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Garde-fou des quotas pour les agents : Claude lit ses limites, ralentit, s'arrête au quota permis et reprend tout seul, ou dépasse si tu l'y autorises. Ne bloque jamais une session où tu travailles.",
   "author": { "name": "Léo" },
   "types": "./types/index.d.ts",

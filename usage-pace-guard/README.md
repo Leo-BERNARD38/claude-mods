@@ -64,13 +64,15 @@ Pendant une autorisation, les % que tu as donnés sont les seuls plafonds : « j
 de la Session à 80 %. Pour changer de plafond, redis-le.
 
 **En mode projet**, tu le dis une fois, au coordinateur. Chaque thread a sa propre machine, donc son propre
-garde-fou : le coordinateur reçoit une ligne toute prête à recopier dans les consignes de ses threads (avec
-l'heure de fin exacte), et un rappel s'il en lance un sans elle. Le thread s'autorise alors tout seul. S'il
-n'a rien reçu, il peut encore demander à son coordinateur pendant la pause.
+garde-fou : le coordinateur reçoit une ligne toute prête (avec l'heure de fin exacte), à mettre dans les
+consignes de ses nouveaux threads et à envoyer à ceux qui tournent déjà. Le garde-fou de chaque thread
+l'applique lui-même dès qu'il la reçoit, même en pause, et le thread garde son travail en cours. Le
+coordinateur a un rappel s'il lance un thread sans elle.
 
-**Ce qui protège encore** : hors de tes propres messages, un agent doit citer ta phrase pour débloquer, et
-l'outil `quotas` l'affiche. C'est une consigne, pas une serrure : le garde-fou ne vérifie pas que la phrase
-est bien de toi.
+**Ce qui protège encore** : la ligne n'est lue que dans tes messages et ceux d'autres sessions Claude, jamais
+dans un commentaire GitHub, un fichier ou une tâche planifiée. Un agent qui débloque avec l'outil doit citer
+ta phrase, et `quotas` l'affiche. C'est une consigne, pas une serrure : le garde-fou ne vérifie pas que la
+phrase est bien de toi.
 
 L'autorisation est notée dans `~/.usage-pace/garde-fou.json` : tous les agents de la machine la voient,
 sous-agents compris, et un agent en pause reprend dans les 30 s.
